@@ -1,29 +1,64 @@
 ################################################################################
-###                          Setup & Pakete laden                           ###
+### TUMesa 2
+### Analysis Script
+### Optimized 
 ################################################################################
+
+# -------------------------------------------------------------------------
+# Step 0: Environment & Packages
+# -------------------------------------------------------------------------
+Sys.setenv(LANG = "en") # Force R to output error messages in English
+
+# --- Core Data Science & Import ---
+library(tidyverse)    # Loads core packages: ggplot2, dplyr, tidyr, stringr, forcats
+library(readxl)       # Importing Excel files (.xlsx)
+library(janitor)      # Data cleaning tools (e.g., clean_names())
+library(lubridate)    # Easy handling of dates and times
+library(here)         # Robust, relative file paths (project-based)
+
+# --- Statistics & Modeling ---
+library(glmmTMB)      # Generalized Linear Mixed Models (GLMMs)
+library(lme4)         # Linear Mixed Models (LMMs)
+library(car)          # Type II/III ANOVA tables (Anova) and VIF checks
+library(DHARMa)       # Residual diagnostics for hierarchical (mixed) models
+library(emmeans)      # Estimated Marginal Means (post-hoc tests & contrasts)
+library(multcomp)     # Simultaneous inference & multiple comparisons
+library(multcompView) # Compact Letter Displays (CLD) 
+
+# --- Visualization Extensions ---
+library(patchwork)    # Combining multiple plots into one layout
+library(ggrepel)      # Non-overlapping text labels for ggplot2
+
+# Resolve conflicts
+select <- dplyr::select 
+
+# Set options
+options(contrasts = c("contr.sum", "contr.poly")) # Important for Type III Anova
+set.seed(1) # Reproducibility
+
+# -------------------------------------------------------------------------
+# Step 1: Define Paths & Helper Functions
+# -------------------------------------------------------------------------
+
 base_dir  <- "C:/R_temporary/nadja_TUMesa"
 data_path <- file.path(base_dir, "TUMmesa2_DataCombined_BiomassLeafArea2.xlsx")
+output_dir <- file.path(base_dir, "output")
 
-Sys.setenv(LANG = "en")
+if (!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
 
-install.packages(c(
-  "tidyverse","readxl","janitor","glmmTMB","DHARMa",
-  "emmeans","patchwork","rlang","multcomp","multcompView"
-))
+# --- Label Definitions (Global) ---
+# Used for clean plotting later
+drought.labs <- c("0" = "no drought",   "1" = "drought")
+flood.labs   <- c("0" = "no flooding",  "1" = "flooding")
+poll.labs    <- c("0" = "no pollution", "1" = "pollution")
 
-R.version.string
-library(dplyr)  
-
-if (any(!installed)) install.packages(pkgs[!installed], dependencies = TRUE)
-invisible(lapply(pkgs, library, character.only = TRUE))
-select <- dplyr::select
-
+# --- Helper Function: Standardize EMMeans Column Names ---
 normalize_emm_cl <- function(df) {
-  # Wenn es schon lower.CL / upper.CL gibt, nichts tun
+  # If lower.CL / upper.CL already exist, do nothing
   if ("lower.CL" %in% names(df) && "upper.CL" %in% names(df)) {
     return(df)
   }
-  # emmeans >= 2.0: asymp.LCL / asymp.UCL
+  # Handle emmeans >= 2.0 naming (asymp.LCL / asymp.UCL)
   if ("asymp.LCL" %in% names(df) && "asymp.UCL" %in% names(df)) {
     df <- df %>%
       dplyr::rename(
@@ -34,13 +69,7 @@ normalize_emm_cl <- function(df) {
   df
 }
 
-################################################################################
-###                    Plot-Speicher-Funktionen & Ordner                     ###
-################################################################################
-
-output_dir <- file.path(base_dir, "output")
-if (!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
-
+# --- Helper Function: Save Plots ---
 save_plot <- function(p, name, width = 8, height = 6, dpi = 300, ext = "png") {
   stopifnot(inherits(p, "ggplot") || inherits(p, "patchwork"))
   file <- file.path(output_dir, paste0(name, ".", ext))
@@ -51,20 +80,17 @@ save_plot <- function(p, name, width = 8, height = 6, dpi = 300, ext = "png") {
     height   = height,
     dpi      = dpi
   )
-  message("Plot gespeichert: ", file)
-  print(p)
+  message("Plot saved: ", file)
+  # print(p) # Optional: comment in if you want to see every plot in the console
   invisible(p)
 }
 
-# Beschriftungs-Listen (für Interaktionsplots)
-flood.labs   <- c("0"="no flooding", "1"="flooding")
-drought.labs <- c("0"="no drought",  "1"="drought")
-poll.labs    <- c("0"="no pollution","1"="pollution")
 
 ################################################################################
-###                             Daten einlesen                              ###
+###                             Import Data                                  ###
 ################################################################################
 
+# Sheet 8: Biomass Data
 dat_bmm <- read_excel(data_path, sheet = 8) %>%
   janitor::clean_names() %>%
   mutate(
@@ -75,12 +101,12 @@ dat_bmm <- read_excel(data_path, sheet = 8) %>%
     tr_com  = factor(tr_com)
   )
 
-
+# Sheet 6: Group Data
 dat_grp <- read_excel(data_path, sheet = 6) %>%
   janitor::clean_names()
 
 ################################################################################
-### 0) Lineares Vollmodell                  ###
+### 0) Linear Full Model (Basic Check)                                       ###
 ################################################################################
 
 lm_treat <- lm(
@@ -92,28 +118,30 @@ summary(lm_treat)
 
 
 ################################################################################
-###                    1) Treatment‐GLMM fitten & ausgeben                  ###
+###                    1) Fit Treatment GLMM & Output                        ###
 ################################################################################
-mod_treat <- glmmTMB(
-  bmm ~ flood * drought * poll * aprop + (1 | tr_com),
+# Note: Currently using lm (Linear Model). Switch to lmer/glmmTMB if random effects are needed.
+mod_treat <- lm(
+  bmm ~ flood * drought * poll * aprop,
   data = dat_bmm
 )
 
 summary(mod_treat)
-
+cat("--- ANOVA TABLE (Type III) ---\n")
+print(Anova(mod_treat, type = "III"))
 
 
 ################################################################################
-###                    2) ModelDiagnostik mit DHARMa                        ###
+###                    2) Model Diagnostics with DHARMa                      ###
 ################################################################################
 res_treat <- simulateResiduals(mod_treat)
-plot(res_treat)  # DHARMa-eigene Plotfunktion (Basisgraphik)
+plot(res_treat)  # DHARMa plot function
 
 testDispersion(res_treat)
 testUniformity(res_treat)
 testQuantiles(res_treat)
 
-# Klassischer Residuen-vs-Fitted-Plot
+# Classical Residuals vs Fitted Plot
 res_df <- data.frame(
   fitted = predict(mod_treat, type = "response"),
   res    = residuals(mod_treat, type = "pearson")
@@ -122,36 +150,39 @@ res_df <- data.frame(
 p_resid <- ggplot(res_df, aes(fitted, res)) +
   geom_hline(yintercept = 0, linetype = 2) +
   geom_point(alpha = .5) +
-  labs(x = "Fitted", y = "Pearson residuals") +
+  labs(x = "Fitted values", y = "Pearson residuals") +
   theme_bw()
 
 save_plot(p_resid, "residuals_vs_fitted")
 
 ################################################################################
-###                    3) Post-hoc: EMMEANS für Effekte                     ###
+###                    3) Post-hoc: EMMEANS for Effects                      ###
 ################################################################################
+# Pairwise comparisons
 emmeans(mod_treat, pairwise ~ drought)
 emmeans(mod_treat, pairwise ~ poll)
 
-# Simple effects / Interaktionen
+# Simple effects / Interactions
 emmeans(mod_treat, pairwise ~ drought | flood * poll)
 
+# Visualization of interaction
 p_emmip_drought <- emmip(mod_treat, drought ~ flood | poll, CIs = TRUE)
 save_plot(p_emmip_drought, "emmip_drought_by_flood_poll")
 
+# Interaction contrasts
 emmeans(mod_treat, pairwise ~ flood:drought)
 emmeans(mod_treat, pairwise ~ drought:poll)
 emmeans(mod_treat, pairwise ~ flood:poll)
 
-### 
-# Biomasse steigt unter Stress – sowohl Drought als auch Pollution erhöhen im 
-# Mittel die Biomasse; größter Schub durch kombinierte Stressoren 
-# (v.a. Flood + Drought, und Flood + Poll).
+# Interpretation:
+# Biomass increases under stress – both Drought and Pollution increase 
+# mean biomass; largest boost from combined stressors.
 
 ################################################################################
-### 4) Vergleichs-Plot (Boxplots + EMMs + CLD)                              ###
+### 4) Comparison Plot (Boxplots + EMMs + CLD)                               ###
 ################################################################################
 
+# Fit model with Random Effect for CLD calculation
 mod_cat <- glmmTMB(
   bmm ~ flood * drought * poll + (1 | tr_com),
   data = dat_bmm,
@@ -160,10 +191,7 @@ mod_cat <- glmmTMB(
 
 emm_fd_by_poll <- emmeans(mod_cat, ~ flood * drought | poll)
 
-# --- CLD-Buchstaben je Poll-Stratum (Tukey) ---
-library(multcomp)   
-library(stringr)    
-
+# Calculate CLD (Compact Letter Display)
 letters_df <- cld(
   emm_fd_by_poll,
   by      = "poll",        
@@ -172,25 +200,18 @@ letters_df <- cld(
 ) %>%
   as.data.frame() %>%
   mutate(
-    poll_lab    = factor(as.character(poll),    levels = c("0","1"),
-                         labels = c("no pollution","pollution")),
-    drought_lab = factor(as.character(drought), levels = c("0","1"),
-                         labels = c("no drought","drought")),
-    flood_lab   = factor(as.character(flood),   levels = c("0","1"),
-                         labels = c("no flooding","flooding")),
+    poll_lab    = factor(as.character(poll),    levels = c("0","1"), labels = poll.labs),
+    drought_lab = factor(as.character(drought), levels = c("0","1"), labels = drought.labs),
+    flood_lab   = factor(as.character(flood),   levels = c("0","1"), labels = flood.labs),
     letters = str_trim(.group),
     y = emmean + 1.5
   ) %>%
   dplyr::select(poll_lab, drought_lab, flood_lab, letters, y)
 
-library(car)
-cat("--- ANOVA TABLE (Type III) ---\n")
-print(Anova(mod_treat, type = "III"))
 
 ################################################################################
-### 5) Einfache Boxplots je Stressor mit EMM                                 ###
+### 5) Simple Boxplots per Stressor with Stats                               ###
 ################################################################################
-
 df_stressors <- dat_bmm %>%
   select(bmm, flood, drought, poll) %>%
   pivot_longer(c(flood, drought, poll),
@@ -210,13 +231,13 @@ fill_vals <- c(
   "Pollution.No"  = "#dadaeb", "Pollution.Yes"  = "#54278f"
 )
 
-## p, R² + N berechnen
+## Calculate p, R² + N
 pvals <- df_stressors %>%
   group_by(stressor) %>%
   summarise(
     test   = list(t.test(bmm ~ level)),
-    n_tot  = n(),                     # Gesamt-N für diesen Stressor
-    n_no   = sum(level == "No"),      # optional: N pro Gruppe
+    n_tot  = n(),
+    n_no   = sum(level == "No"),
     n_yes  = sum(level == "Yes"),
     .groups = "drop"
   ) %>%
@@ -226,11 +247,10 @@ pvals <- df_stressors %>%
     tval = test$statistic,
     df   = test$parameter,
     r2   = (tval^2) / (tval^2 + df),
-    # zweizeiliges Label: oben N, darunter p und R²
     label = paste0(
       "N = ", n_tot, "\n",
       "p = ", signif(p, 3),
-      ", R² = ", signif(r2, 3)
+      ", R² = ", sprintf("%.2f", r2)
     )
   ) %>%
   ungroup()
@@ -240,42 +260,48 @@ p_all <- ggplot(
   aes(x = level, y = bmm,
       fill = interaction(stressor, level, sep = "."))
 ) +
+  # 1. Raw data (Jitter) BEHIND boxplots
+  geom_jitter(
+    position = position_jitter(width = 0.2),
+    size = 1,
+    alpha = 0.4,
+    colour = "grey30"
+  ) +
+  # 2. Boxplot on top
   geom_boxplot(
-    width = 0.42,
-    alpha = 0.95,
+    width = 0.5,
+    alpha = 0.85,
     colour = "black",
-    outlier.shape = 16,
-    outlier.alpha = 0.5
+    outlier.shape = NA
   ) +
   facet_grid(. ~ stressor) +
   scale_fill_manual(values = fill_vals, guide = "none") +
   scale_x_discrete(drop = FALSE) +
-  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.15))) + 
   labs(
-    title = "Effects of flooding, drought, and pollution on aboveground biomass",
+    title = NULL,
     x = NULL,
     y = "Aboveground biomass (g)"
   ) +
   geom_text(
     data = pvals,
     aes(x = 1.5,
-        y = max(df_stressors$bmm) * 1.08,  # etwas höher, damit 2 Zeilen Platz haben
+        y = max(df_stressors$bmm) * 1.1,
         label = label),
     inherit.aes = FALSE,
     hjust = 0.5,
-    size = 3        # <<< kleinere Schrift (z.B. 2.8–3)
+    size = 3.5,
+    lineheight = 0.9
   ) +
-  theme_bw(base_size = 12) +
+  theme_bw(base_size = 15) +
   theme(
     panel.grid.minor   = element_blank(),
     panel.grid.major.x = element_blank(),
-    panel.spacing.x    = unit(14, "pt"),
+    panel.spacing.x    = unit(1.5, "lines"),
     strip.background   = element_rect(fill = "grey92", colour = NA),
-    strip.text         = element_text(face = "bold"),
-    axis.title.x       = element_blank(),
-    axis.title.y       = element_text(margin = margin(r = 6)),
-    plot.title         = element_text(size = 11, face = "bold", hjust = 0.5,
-                                      margin = margin(b = 6)),
+    strip.text         = element_text(face = "bold", size = 14),
+    axis.text          = element_text(size = 12, colour = "black"),
+    axis.title.y       = element_text(margin = margin(r = 10), size = 14), 
     aspect.ratio       = 1.3
   )
 
@@ -283,30 +309,8 @@ save_plot(p_all, "bmm_stressors_boxplot")
 
 
 ################################################################################
-### 6) Biomasse nach Pflanzengruppen (forbs/grass/legumes)                  ###
+### 6) Biomass by Plant Groups (forbs/grass/legumes)                         ###
 ################################################################################
-
-df_long <- dat_grp %>%
-  pivot_longer(c(forbs, grass, legumes),
-               names_to = "plant_group", values_to = "biomass") %>%
-  mutate(
-    plant_group = factor(plant_group, levels = c("forbs","grass","legumes")),
-    drought = factor(drought, levels = c(0,1), labels = c("No drought","Drought")),
-    flood   = factor(flood,   levels = c(0,1), labels = c("No flood","Flood")),
-    poll    = factor(poll,    levels = c(0,1), labels = c("No pollution","Pollution")),
-    treatment = paste(drought, flood, poll, sep = " / ")
-  )
-
-p_grp_bm_raw <- ggplot(df_long, aes(x = plant_group, y = biomass)) +
-  geom_boxplot(outlier.shape = NA, alpha = 0.8) +
-  geom_point(aes(color = treatment),
-             position = position_jitter(width = 0.25, height = 0), alpha = 0.7) +
-  labs(title = "Biomasseverteilung pro Pflanzengruppe",
-       x = "Pflanzengruppe", y = "Biomasse (g)", color = "Treatment") +
-  theme_minimal(base_size = 12) +
-  theme(legend.position = "bottom")
-
-save_plot(p_grp_bm_raw, "biomass_by_group_with_points")
 
 df_long <- dat_grp %>%
   pivot_longer(c(forbs, grass, legumes),
@@ -314,15 +318,13 @@ df_long <- dat_grp %>%
   mutate(
     plant_group = factor(plant_group, levels = c("forbs","grass","legumes"),
                          labels = c("Forbs","Grasses","Legumes")),
-    drought_f   = factor(drought, levels = c(0,1),
-                         labels = c("No D","D")),
-    flood_f     = factor(flood,   levels = c(0,1),
-                         labels = c("No F","F")),
-    poll_f      = factor(poll,    levels = c(0,1),
-                         labels = c("No P","P")),
-    treatment = paste(drought_f, flood_f, poll_f, sep = " / ")
+    drought_f   = factor(drought, levels = c(0,1), labels = c("No D","D")),
+    flood_f     = factor(flood,   levels = c(0,1), labels = c("No F","F")),
+    poll_f      = factor(poll,    levels = c(0,1), labels = c("No P","P")),
+    treatment   = paste(drought_f, flood_f, poll_f, sep = " / ")
   )
 
+# Calculate group means
 means_grp_trt <- df_long %>%
   group_by(plant_group, treatment) %>%
   summarise(mean_biomass = mean(biomass, na.rm = TRUE), .groups = "drop")
@@ -331,6 +333,7 @@ treat_levels <- unique(df_long$treatment)
 df_long <- df_long %>% mutate(treatment = factor(treatment, levels = treat_levels))
 means_grp_trt <- means_grp_trt %>% mutate(treatment = factor(treatment, levels = treat_levels))
 
+# Color Palette
 pal8 <- c(
   "D / F / No P"    = "#F28E8E",
   "D / No F / No P" = "#A6D75B",
@@ -362,16 +365,7 @@ p_grp_bm_means <- ggplot(df_long, aes(x = plant_group, y = biomass)) +
 
 save_plot(p_grp_bm_means, "biomass_by_group_with_means")
 
-summary_table <- df_long %>%
-  group_by(plant_group) %>%
-  summarise(n = n(),
-            median_biomass = median(biomass, na.rm = TRUE),
-            IQR_biomass    = IQR(biomass, na.rm = TRUE),
-            mean_biomass   = mean(biomass, na.rm = TRUE),
-            sd_biomass     = sd(biomass, na.rm = TRUE))
-print(summary_table)
-
-# Relativer Anteil je Topf 
+# Relative Share per Pot
 df_rel <- dat_grp %>%
   mutate(total_bm = forbs + grass + legumes) %>%
   transmute(forbs = 100 * forbs / total_bm,
@@ -381,14 +375,15 @@ df_rel <- dat_grp %>%
 
 p_grp_rel <- ggplot(df_rel, aes(plant_group, share_pct)) +
   geom_boxplot(outlier.shape = 21, alpha = 0.95) +
-  labs(title = "Relativer Biomasseanteil pro Pflanzengruppe",
-       x = "Pflanzengruppe", y = "Anteil an Topf-Biomasse (%)") +
+  labs(title = "Relative biomass share per plant group",
+       x = "Plant Group", y = "Share of Pot Biomass (%)") +
   theme_minimal(base_size = 12)
 
 save_plot(p_grp_rel, "relative_biomass_by_group")
 
+
 ################################################################################
-### 7) EMM-Interaktionen visualisieren                                      ###
+### 7) Visualize EMM Interactions                                            ###
 ################################################################################
 
 make_interaction_boxemm <- function(df, model,
@@ -397,146 +392,121 @@ make_interaction_boxemm <- function(df, model,
                                     x_labels     = c("0" = "0", "1" = "1"),
                                     grp_labels   = c("0" = "0", "1" = "1"),
                                     facet_labels = c("0" = "0", "1" = "1"),
-                                    palette_fill  = c("#D9ED92", "#9AD1EB"),
-                                    palette_point = c("#7AA330", "#2C6EA8"),
+                                    palette_fill  = c("#E69F00", "#56B4E9"), 
+                                    palette_point = c("khaki4", "dodgerblue4"),
                                     letter_y_rel  = 0.06) {
-  
   
   stopifnot(all(c(x_var, grp_var, facet_var, y_var) %in% names(df)))
   
-  ## Rohdaten für Boxplots
+  ## 1. Prepare raw data for boxplots
   df_plot <- df %>%
     dplyr::mutate(
-      x_lab     = factor(.data[[x_var]],    levels = c("0","1"),
-                         labels = x_labels[c("0","1")]),
-      grp_lab   = factor(.data[[grp_var]],  levels = c("0","1"),
-                         labels = grp_labels[c("0","1")]),
-      facet_lab = factor(.data[[facet_var]],levels = c("0","1"),
-                         labels = facet_labels[c("0","1")])
+      x_lab     = factor(.data[[x_var]],    levels = c("0","1"), labels = x_labels[c("0","1")]),
+      grp_lab   = factor(.data[[grp_var]],  levels = c("0","1"), labels = grp_labels[c("0","1")]),
+      facet_lab = factor(.data[[facet_var]],levels = c("0","1"), labels = facet_labels[c("0","1")])
     )
   
-  ## emmeans
+  ## 2. Calculate emmeans
   fml <- stats::as.formula(paste0("~ ", x_var, " * ", grp_var, " | ", facet_var))
   emm <- emmeans::emmeans(model, fml)
   
-  ## CLD mit Buchstaben pro Facet
+  ## 3. CLD (Compact Letter Display)
   emm_cld <- multcomp::cld(
     emm,
-    by      = facet_var,   # getrennte CLDs je Facet oder lieber alle 8? nicht nur pro facet?
+    by      = NULL,        
     adjust  = "tukey",
     Letters = letters      
   )
   
-  emms_df <- emm_cld %>%
-    as.data.frame() %>%
-    normalize_emm_cl() %>%
+  ## 4. Helper function or direct conversion
+  emms_df_base <- normalize_emm_cl(as.data.frame(emm_cld))
+  
+  emms_df <- emms_df_base %>%
     dplyr::mutate(
-      x_lab     = factor(.data[[x_var]],    levels = c(0,1),
-                         labels = x_labels[c("0","1")]),
-      grp_lab   = factor(.data[[grp_var]],  levels = c(0,1),
-                         labels = grp_labels[c("0","1")]),
-      facet_lab = factor(.data[[facet_var]],levels = c(0,1),
-                         labels = facet_labels[c("0","1")]),
-      cld_label = gsub("\\s+", "", .group)  # "ab   " -> "ab"
+      x_lab     = factor(.data[[x_var]],    levels = c("0","1"), labels = x_labels[c("0","1")]),
+      grp_lab   = factor(.data[[grp_var]],  levels = c("0","1"), labels = grp_labels[c("0","1")]),
+      facet_lab = factor(.data[[facet_var]],levels = c("0","1"), labels = facet_labels[c("0","1")]),
+      cld_label = gsub("\\s+", "", .group) 
     )
   
-  ## feste Höhe für alle Buchstaben: knapp unter der Facet-Überschrift
+  ## 5. Y-Position for letters
   y_range    <- range(df[[y_var]], na.rm = TRUE)
   y_max      <- y_range[2]
   y_lab_val  <- y_max + diff(y_range) * letter_y_rel
   emms_df$y_lab <- y_lab_val
   
   dodge_w <- 0.85
-  box_w   <- 0.55 
   
+  ## 6. Create Plot
   p <- ggplot(df_plot, aes(x = x_lab, y = .data[[y_var]], fill = grp_lab)) +
     geom_boxplot(position = position_dodge(width = dodge_w),
-                 alpha = 0.95, colour = "black") +
+                 alpha = 0.95, colour = "black", outlier.shape = 16) +
     geom_text(data = emms_df,
               aes(x = x_lab, y = y_lab, label = cld_label, group = grp_lab),
               position = position_dodge(width = dodge_w),
-              vjust = 0, size = 3,
+              vjust = 0, size = 4, fontface = "bold", 
               inherit.aes = FALSE) +
     facet_wrap(~ facet_lab) +
-    scale_fill_manual(values = palette_fill, name = grp_var) +
+    scale_fill_manual(values = palette_fill, name = NULL) + 
     scale_colour_manual(values = palette_point, guide = "none") +
-    labs(x = x_var, y = "Aboveground biomass (g)") +
-    expand_limits(y = y_lab_val) +
-    theme_bw() +
-    theme(panel.grid.minor = element_blank(),
-          strip.background = element_rect(fill = "grey92"),
-          legend.title = element_blank())
+    labs(x = NULL, y = "Aboveground biomass (g)") +
+    expand_limits(y = y_lab_val * 1.05) +
+    theme_bw(base_size = 14) +
+    theme(
+      panel.grid.minor = element_blank(),
+      strip.background = element_rect(fill = "grey92"),
+      strip.text = element_text(face = "bold", size = 15),
+      legend.title = element_blank(),
+      legend.position = "bottom"
+    ) 
   
-  p
+  return(p)
 }
-## Plots
 
+# --- Plot Calls ---
+# 1. Drought * Flood | Pollution
 p_fd_by_poll_boxemm <- make_interaction_boxemm(
   df = dat_bmm, model = mod_treat,
   x_var = "drought", grp_var = "flood", facet_var = "poll",
-  x_labels = drought.labs, grp_labels = flood.labs, facet_labels = poll.labs
+  x_labels = drought.labs, grp_labels = flood.labs, facet_labels = poll.labs,
+  palette_fill = c("#E69F00", "#56B4E9")
 )
 
+# 2. Flood * Pollution | Drought
 p_fp_by_drought_boxemm <- make_interaction_boxemm(
   df = dat_bmm, model = mod_treat,
   x_var = "flood", grp_var = "poll", facet_var = "drought",
-  x_labels = flood.labs, grp_labels = poll.labs, facet_labels = drought.labs
+  x_labels = flood.labs, grp_labels = poll.labs, facet_labels = drought.labs,
+  palette_fill = c("#E69F00", "#56B4E9")
 )
 
+# 3. Drought * Pollution | Flood
 p_dp_by_flood_boxemm <- make_interaction_boxemm(
   df = dat_bmm, model = mod_treat,
   x_var = "drought", grp_var = "poll", facet_var = "flood",
-  x_labels = drought.labs, grp_labels = poll.labs, facet_labels = flood.labs
+  x_labels = drought.labs, grp_labels = poll.labs, facet_labels = flood.labs,
+  palette_fill = c("#E69F00", "#56B4E9")
 )
 
+# Save
 save_plot(p_fd_by_poll_boxemm,   "emm_box_drought_by_flood_poll")
 save_plot(p_fp_by_drought_boxemm,"emm_box_flood_by_poll_drought")
 save_plot(p_dp_by_flood_boxemm,  "emm_box_drought_by_poll_flood")
 
-
-
-
-
+# EMMIP Plots (Interaction Plots)
 emmip_drought_by_flood_poll_styled <-
   emmip(mod_treat, drought ~ flood | poll, CIs = TRUE) +
-  scale_x_discrete(labels = c("0"="no flooding","1"="flooding")) +
+  scale_x_discrete(labels = flood.labs) +
   labs(x = "Flooding", colour = "Drought") +
-  facet_wrap(~ poll,
-             labeller = as_labeller(c("0"="no pollution","1"="pollution"))) +
-  scale_colour_discrete(labels = c("0"="no drought","1"="drought")) +
+  facet_wrap(~ poll, labeller = as_labeller(poll.labs)) +
+  scale_colour_discrete(labels = drought.labs) +
   theme_bw()
 
-save_plot(emmip_drought_by_flood_poll_styled,
-          "emmip_drought_by_flood_poll_styled")
-
-emmip_flood_by_poll_drought <-
-  emmip(mod_treat, flood ~ poll | drought, CIs = TRUE) +
-  scale_x_discrete(labels = c("0"="no pollution","1"="pollution")) +
-  labs(x = "Pollution", colour = "Flooding") +
-  facet_wrap(~ drought,
-             labeller = as_labeller(c("0"="no drought","1"="drought"))) +
-  scale_colour_discrete(labels = c("0"="no flooding","1"="flooding")) +
-  theme_bw()
-
-save_plot(emmip_flood_by_poll_drought,
-          "emmip_flood_by_poll_drought")
-
-emmip_poll_by_drought_flood <-
-  emmip(mod_treat, poll ~ drought | flood, CIs = TRUE) +
-  scale_x_discrete(labels = c("0"="no drought","1"="drought")) +
-  labs(x = "Drought", colour = "Pollution") +
-  facet_wrap(~ flood,
-             labeller = as_labeller(c("0"="no flooding","1"="flooding"))) +
-  scale_colour_discrete(labels = c("0"="no pollution","1"="pollution")) +
-  theme_bw()
-
-save_plot(emmip_poll_by_drought_flood,
-          "emmip_poll_by_drought_flood")
-
+save_plot(emmip_drought_by_flood_poll_styled, "emmip_drought_by_flood_poll_styled")
 
 
 ################################################################################
-### BM vs. Aprop (%) — Scatter mit Regressionslinie                          ###
+### BM vs. Aprop (%) — Scatter with Regression Line                          ###
 ################################################################################
 
 df_bmm_aprop <- dat_bmm %>%
@@ -546,56 +516,39 @@ df_bmm_aprop <- dat_bmm %>%
 
 fit <- lm(bmm ~ aprop_pct, data = df_bmm_aprop)
 sf  <- summary(fit)
-
-r2   <- sf$r.squared
-r2_txt <- sprintf("R² = %.2f", r2)
-
-# Position für Text etwas anpassen, damit es gut aussieht
-x_annot <- 5
-y_annot <- max(df_bmm_aprop$bmm, na.rm = TRUE) * 0.95
+r2_txt <- sprintf("R² = %.2f", sf$r.squared)
 
 p_bmm_aprop <- ggplot(df_bmm_aprop, aes(aprop_pct, bmm)) +
-  # Punkte etwas größer für Lesbarkeit
   geom_point(alpha = 0.6, size = 1) +
-  
-  # Regressionslinie: gestrichelt (nicht signifikant)
-  geom_smooth(method = "lm",
-              se = TRUE,
-              colour = "#1E90FF",
-              linetype = "dashed",   # <<<< GESTRICHELT
-              fill = "grey85",       # SE etwas heller
-              linewidth = 0.75) +
-  
-  # R² Text größer
-  annotate("text", x = x_annot, y = y_annot,
-           label = r2_txt, hjust = 0, size = 4) + # <<<< GRÖSSER
-  
+  geom_smooth(method = "lm", se = TRUE, colour = "#1E90FF",
+              linetype = "dashed", fill = "grey85", linewidth = 0.75) +
+  annotate("text", x = 5, y = max(df_bmm_aprop$bmm, na.rm = TRUE) * 0.95,
+           label = r2_txt, hjust = 0, size = 6) +
   scale_x_continuous(limits = c(0, 100), breaks = seq(0, 100, 20)) +
   labs(x = "Proportion of mesic species (%)", y = "Aboveground biomass (g)") +
-  
-  # Theme Anpassungen
-  theme_bw(base_size = 12) +         # <<<< GRÖSSERE BASIS-SCHRIFT
+  theme_bw(base_size = 15) +
   theme(
-    panel.grid.major = element_blank(), # <<<< KEINE GITTERLINIEN
+    panel.grid.major = element_blank(),
     panel.grid.minor = element_blank(),
-    axis.text = element_text(color = "black"),
-    axis.title = element_text(face = "bold")
+    axis.text = element_text(color = "black")
   )
+
 save_plot(p_bmm_aprop, "bmm_vs_aprop")
 
 ################################################################################
-### SLA                                                                      ###
+### SLA Analysis                                                             ###
 ################################################################################
+
+# Import SLA Data (Sheet 3)
 sla_s3 <- read_excel(data_path, sheet = 3) %>%
   clean_names()
 
-
-id_col  <- names(sla_s3)[grepl("^(potid|pot_id)$", names(sla_s3),
-                               ignore.case = TRUE)][1]
+# --- Merge SLA Data with Group Data ---
+id_col  <- names(sla_s3)[grepl("^(potid|pot_id)$", names(sla_s3), ignore.case = TRUE)][1]
 sla_col <- names(sla_s3)[grepl("^sla$", names(sla_s3), ignore.case = TRUE)][1]
 
 if (is.na(id_col) || is.na(sla_col)) {
-  stop("Konnte ID- oder SLA-Spalte in Sheet 3 nicht finden. Prüfe 'names(sla_s3)'.")
+  stop("Could not find ID or SLA column in Sheet 3.")
 }
 
 sla_pot <- sla_s3 %>%
@@ -604,24 +557,23 @@ sla_pot <- sla_s3 %>%
   group_by(potid) %>%
   summarise(sla = mean(sla, na.rm = TRUE), .groups = "drop")
 
+# Ensure dat_grp has 'potid'
 if (!"potid" %in% names(dat_grp)) {
-  pot_col <- names(dat_grp)[grepl("^(potid|pot_id)$", names(dat_grp),
-                                  ignore.case = TRUE)][1]
-  if (is.na(pot_col)) stop("In 'dat_grp' fehlt eine potid-Spalte.")
+  pot_col <- names(dat_grp)[grepl("^(potid|pot_id)$", names(dat_grp), ignore.case = TRUE)][1]
+  if (is.na(pot_col)) stop("Missing 'potid' column in 'dat_grp'.")
   dat_grp <- dat_grp %>% rename(potid = all_of(pot_col))
 }
 
 dat_grp <- dat_grp %>% left_join(sla_pot, by = "potid")
 
-dat_grp %>% select(potid, bm, sla) %>% head()
 
+# --- Plot: Biomass vs Aprop colored by SLA ---
 df_bm_aprop_sla <- dat_grp %>%
   select(potid, bm, aprop, sla) %>%
   mutate(aprop_pct = aprop * 100) %>%
   filter(!is.na(bm), !is.na(aprop_pct), !is.na(sla))
 
-p_bm_vs_aprop_sla <- ggplot(df_bm_aprop_sla,
-                            aes(x = aprop_pct, y = bm, colour = sla)) +
+p_bm_vs_aprop_sla <- ggplot(df_bm_aprop_sla, aes(x = aprop_pct, y = bm, colour = sla)) +
   geom_point(alpha = 0.7) +
   geom_smooth(method = "lm", se = TRUE, colour = "black") +
   scale_x_continuous(limits = c(0, 100), breaks = seq(0, 100, 20)) +
@@ -632,211 +584,12 @@ p_bm_vs_aprop_sla <- ggplot(df_bm_aprop_sla,
 
 save_plot(p_bm_vs_aprop_sla, "bmm_vs_aprop_coloured_by_sla")
 
-################################################################################
-### BM vs. SLA — Scatter mit Regressionslinie                                ###
-################################################################################
-## Pakete laden ----
-library(dplyr)
-library(janitor)
-library(ggplot2)
-library(forcats)
-library(readxl)
-library(lme4)      # für lmer()
-
-## optional: Konfliktvermeidung bei select()
-select <- dplyr::select
-
-
-## Daten einlesen ----
-## SLA-Daten (Sheet 3)
-sla_s3 <- read_excel("TUMmesa2_DataCombined_BiomassLeafArea2.xlsx", sheet = 3)
-
-
-## 1) Biomasse vs. SLA (nutzt dat_grp) ----
-
-df_bm_sla <- dat_grp %>%
-  select(potid, bm, sla) %>%
-  filter(!is.na(bm), !is.na(sla))
-
-p_bm_vs_sla <- ggplot(df_bm_sla, aes(x = sla, y = bm)) +
-  geom_point(alpha = 0.7) +
-  geom_smooth(method = "lm", se = TRUE) +
-  labs(
-    x     = "SLA",
-    y     = "Aboveground biomass (g)",
-    title = "Biomass vs. SLA"
-  ) +
-  theme_bw()
-
-save_plot(p_bm_vs_sla, "bmm_vs_sla")
-
-
-## 2) SLA nach Arten ----
-
-species_map <- c(
-  grass = "Grasses",
-  forbs = "Forbs (mix, excl. measured spp.)",
-  Sm    = "Sanguisorba minor",
-  Lc    = "Lotus corniculatus",
-  Tm    = "Tetragonolobus maritimus"
-)
-
-sla_by_species <- sla_s3 %>%
-  clean_names() %>%
-  select(species, sla) %>%
-  filter(!is.na(species), !is.na(sla)) %>%
-  mutate(
-    sla         = as.numeric(sla),
-    species_lab = recode(species, !!!as.list(species_map)),
-    species_lab = forcats::fct_reorder(
-      species_lab, sla,
-      .fun   = median,
-      .na_rm = TRUE
-    )
-  )
-
-p_sla_by_species <- ggplot(sla_by_species, aes(x = species_lab, y = sla)) +
-  geom_boxplot(outlier.shape = 21, alpha = 0.95) +
-  geom_jitter(width = 0.15, alpha = 0.25, size = 1) +
-  labs(
-    x     = "Species",
-    y     = "SLA",
-    title = "SLA by species"
-  ) +
-  theme_bw() +
-  theme(axis.text.x = element_text(angle = 25, hjust = 1))
-
-save_plot(p_sla_by_species, "sla_by_species")
-
-
-## 3) Datensatz für Mixed Model: alles direkt aus sla_s3 ----
-##    - pot_id -> potid
-##    - aprop, drought, flood, poll sind schon in sla_s3
-
-sla_spp <- sla_s3 %>%
-  clean_names() %>%
-  rename(potid = pot_id) %>%   # ID vereinheitlichen
-  mutate(
-    sla     = as.numeric(sla),
-    aprop   = as.numeric(aprop),
-    species = factor(species),
-    drought = factor(drought),
-    flood   = factor(flood),
-    poll    = factor(poll),
-    potid   = factor(potid)    # für Random Effect
-  )
-
-
-## 4) Gemischtes Modell ----
-
-mod_sla_aprop <- lmer(
-  sla ~ aprop * species + drought * flood * poll + (1 | potid),
-  data = sla_spp
-)
-
-summary(mod_sla_aprop)
-
-
-library(emmeans)
-library(ggplot2)
-
-# Vorhersagen aus dem Modell entlang des aprop-Gradienten
-emm_sla_aprop <- emmeans(
-  mod_sla_aprop,
-  ~ aprop | species,
-  at = list(aprop = seq(0, 1, by = 0.05))
-)
-emm_df <- as.data.frame(emm_sla_aprop)
-
-gg_sla_aprop <- ggplot() +
-  # Rohdaten (leicht transparent)
-  geom_point(data = sla_spp,
-             aes(x = aprop, y = sla, colour = species),
-             alpha = 0.3, size = 1) +
-  # Konfidenzbänder des Modells
-  geom_ribbon(data = emm_df,
-              aes(x = aprop, ymin = lower.CL, ymax = upper.CL, fill = species),
-              alpha = 0.15, colour = NA) +
-  # Modellierte Linien
-  geom_line(data = emm_df,
-            aes(x = aprop, y = emmean, colour = species),
-            size = 1) +
-  scale_x_continuous(name = "Proportion of mesic species (aprop)",
-                     limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
-  ylab("Specific leaf area (SLA)") +
-  theme_bw(base_size = 12) +
-  theme(legend.position = "right")
-
-gg_sla_aprop
-
 
 ################################################################################
-### EMMs in Abhängigkeit von aprop                                           ###
+### SLA Model & Plots per Treatment (Optimized)                              ###
 ################################################################################
 
-emm_aprop <- emmeans(mod_treat,
-                     ~ aprop | flood * drought * poll,
-                     at = list(aprop = seq(0, 1, by = 0.025)))
-emm_aprop_df <- as.data.frame(emm_aprop) %>%
-  normalize_emm_cl() %>%
-  mutate(
-    aprop_pct = aprop * 100,
-    flood   = recode(as.character(flood),   !!!flood.labs),
-    drought = recode(as.character(drought), !!!drought.labs),
-    poll    = recode(as.character(poll),    !!!poll.labs)
-  )
-
-
-p_emm_aprop <- ggplot(emm_aprop_df, aes(aprop_pct, emmean, color = drought)) +
-  geom_ribbon(aes(ymin = lower.CL, ymax = upper.CL, fill = drought),
-              alpha = .15, color = NA) +
-  geom_line(size = 1) +
-  facet_grid(poll ~ flood) +
-  labs(x = "Aprop (%)", y = "Predicted biomass (EMM)",
-       color = "Drought", fill = "Drought",
-       title = "Effect of Aprop by flooding and pollution") +
-  theme_bw()
-
-
-save_plot(p_emm_aprop, "emm_aprop_by_stressors")
-
-slopes_aprop <- emtrends(mod_treat, ~ flood * drought * poll, var = "aprop")
-
-
-slopes_df <- confint(slopes_aprop) %>%
-  as.data.frame() %>%
-  normalize_emm_cl() %>%
-  rename(slope = aprop.trend) %>%
-  mutate(
-    flood   = recode(as.character(flood),   !!!flood.labs),
-    drought = recode(as.character(drought), !!!drought.labs),
-    poll    = recode(as.character(poll),    !!!poll.labs)
-  )
-
-
-p_slopes <- ggplot(slopes_df, aes(x = flood, y = slope, color = drought, group = drought)) +
-  geom_hline(yintercept = 0, linetype = 2) +
-  geom_point(position = position_dodge(width = .5), size = 2.4) +
-  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL),
-                position = position_dodge(width = .5), width = .12) +
-  facet_wrap(~ poll) +
-  labs(x = "Flooding",
-       y = "Slope of Aprop (Δ bmm per Aprop)",
-       color = "Drought",
-       title = "Effect of Aprop on biomass across stressor combinations") +
-  theme_bw()
-
-save_plot(p_slopes, "slopes_aprop_by_stressors")
-
-################################################################################
-### SLA-Modell & Plots nach Treatment                                       ###
-################################################################################
-
-sla_avg <- sla_s3 %>%
-  clean_names() %>%
-  group_by(pot_id) %>%
-  summarise(sla = mean(sla, na.rm = TRUE), .groups = "drop")
-
+# Prepare data for analysis
 sla_art_treat <- sla_s3 %>%
   clean_names() %>%
   filter(!is.na(sla), !is.na(species)) %>%
@@ -847,24 +600,17 @@ sla_art_treat <- sla_s3 %>%
     species = factor(species)
   )
 
-p_sla_treat <- ggplot(sla_art_treat, aes(x = drought, y = sla, fill = flood)) +
-  geom_boxplot(position = position_dodge()) +
-  facet_grid(poll ~ species) +
-  labs(x = "Drought", y = "SLA (cm²/g)", title = "SLA nach Art und Behandlung") +
-  scale_fill_manual(values = c("khaki3", "skyblue3")) +
-  theme_minimal(base_size = 10) +
-  theme(axis.text.x = element_text(angle = 45, hjust = 1))
-
-save_plot(p_sla_treat, "sla_by_species_and_treatment")
-
-mod_sla <- glmmTMB(
-  sla ~ drought * flood * poll + (1 | species),
-  data = sla_art_treat,
-  family = gaussian()
+# --- SLA Linear Model ---
+mod_sla <- lm(
+  sla ~ drought * flood * poll * species,
+  data = sla_art_treat
 )
 
-summary(mod_sla)   
+cat("--- ANOVA TABLE SLA (Type III) ---\n")
+print(car::Anova(mod_sla, type = "III"))
 
+
+# --- Figure 3 Style Plot Function ---
 sp_labs <- c(
   Lc = "Lotus corniculatus",
   Sm = "Sanguisorba minor",
@@ -872,41 +618,51 @@ sp_labs <- c(
 )
 
 plot_sla_one <- function(dat, sp){
-  ggplot(dplyr::filter(dat, species == sp),
-         aes(x = drought, y = sla, fill = flood)) +
-    geom_boxplot(position = position_dodge(width = .75),
-                 outlier.shape = 21, alpha = .95) +
-    facet_wrap(~ poll, ncol = 1) +                        
-    coord_cartesian(ylim = c(0, NA)) +                   
-    scale_fill_manual(values = c("no flood" = "khaki3", "flood" = "skyblue3"),
-                      name = "flood") +
-    labs(x = "Drought", y = "SLA (cm²/g)",
-         title = paste("SLA –", sp_labs[sp])) +
-    theme_minimal(base_size = 11) +
-    theme(axis.text.x = element_text(angle = 25, hjust = 1),
-          strip.background = element_rect(fill = "grey90", color = NA))
+  dat_sub <- dplyr::filter(dat, species == sp)
+  
+  y_min <- min(dat_sub$sla, na.rm = TRUE)
+  y_max <- max(dat_sub$sla, na.rm = TRUE)
+  y_rng <- y_max - y_min
+  
+  lim_lower <- max(0, y_min - (y_rng * 0.1)) 
+  lim_upper <- y_max + (y_rng * 0.1)
+  
+  ggplot(dat_sub, aes(x = drought, y = sla, fill = flood)) +
+    geom_boxplot(width = 0.5, position = position_dodge(width = 0.75),
+                 outlier.shape = 21, alpha = 0.95, colour = "black") +
+    facet_wrap(~ poll, ncol = 2) +                      
+    coord_cartesian(ylim = c(lim_lower, lim_upper)) +                   
+    scale_fill_manual(
+      values = c("no flood" = "#E69F00", "flood" = "#56B4E9"), 
+      labels = c("no flooding", "flooding"),
+      name = NULL
+    ) +
+    labs(x = NULL, y = "SLA (cm²/g)", title = paste(sp_labs[sp])) + 
+    theme_bw(base_size = 14) + 
+    theme(
+      axis.text.x = element_text(angle = 0, hjust = 0.5, color="black"),
+      axis.text.y = element_text(color="black"),
+      strip.background = element_rect(fill = "grey85", color = "black"),
+      strip.text = element_text(face = "bold", size = 12, color = "black"),
+      legend.position = "bottom",
+      legend.key.size = unit(0.8, "cm"),
+      panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.8),
+      plot.title = element_text(face = "bold", size = 14)
+    )
 }
 
+# Generate and Save Plots
 p_Lc <- plot_sla_one(sla_art_treat, "Lc")
 p_Sm <- plot_sla_one(sla_art_treat, "Sm")
 p_Tm <- plot_sla_one(sla_art_treat, "Tm")
 
-save_plot(p_Lc, "sla_Lc")
-save_plot(p_Sm, "sla_Sm")
-save_plot(p_Tm, "sla_Tm")
+save_plot(p_Lc, "sla_Lc_fig3style")
+save_plot(p_Sm, "sla_Sm_fig3style")
+save_plot(p_Tm, "sla_Tm_fig3style")
 
-p_sla_all <- (p_Lc | p_Sm | p_Tm) + 
-  patchwork::plot_layout(guides = "collect") &
-  theme(legend.position = "bottom")
-
-save_plot(p_sla_all, "sla_all_species", width = 10, height = 5)
-
-emm_sla <- emmeans(mod_sla, ~ drought * flood * poll)
-pairs(emm_sla, adjust = "tukey")
-plot(emm_sla)  # emmeans-Plot (nicht zwingend ggplot; bei Bedarf separat sichern)
 
 ################################################################################
-###  Relativer Anteil nach Treatment (Stack-Plots mit 3 FG)                 ###
+###  Relative Share by Treatment (Stack-Plots with 3 FG)                     ###
 ################################################################################
 
 rel_by_treat <- dat_grp %>%
@@ -921,15 +677,11 @@ rel_by_treat <- dat_grp %>%
   pivot_longer(c(grass, legumes, forbs),
                names_to = "plant_group", values_to = "share_pct") %>%
   mutate(
-    plant_group = factor(plant_group,
-                         levels = c("grass","legumes","forbs"),
+    plant_group = factor(plant_group, levels = c("grass","legumes","forbs"),
                          labels = c("Grasses","Legumes","Forbs")),
-    flood_lab   = factor(as.character(flood),   levels = c("0","1"),
-                         labels = flood.labs[c("0","1")]),
-    drought_lab = factor(as.character(drought), levels = c("0","1"),
-                         labels = drought.labs[c("0","1")]),
-    poll_lab    = factor(as.character(poll),    levels = c("0","1"),
-                         labels = poll.labs[c("0","1")])
+    flood_lab   = factor(as.character(flood),   levels = c("0","1"), labels = flood.labs),
+    drought_lab = factor(as.character(drought), levels = c("0","1"), labels = drought.labs),
+    poll_lab    = factor(as.character(poll),    levels = c("0","1"), labels = poll.labs)
   )
 
 rel_summary <- rel_by_treat %>%
@@ -937,38 +689,21 @@ rel_summary <- rel_by_treat %>%
   summarise(
     n_pots     = n_distinct(potid),
     mean_share = mean(share_pct, na.rm = TRUE),
-    sd_share   = sd(share_pct, na.rm = TRUE),
-    se_share   = sd_share / sqrt(n_pots),
     .groups    = "drop"
   )
 
-###############################################################################
-# Relative biomass by functional group – getrennt nach Pollution
-###############################################################################
-library(dplyr)
-library(ggplot2)
-library(ggrepel)
-
-## Reihenfolge für das Stapeln im Balken:
+# Stacked Bar Plot Logic
 stack_levels  <- c("Forbs", "Grasses", "Legumes")
 legend_order  <- c("Legumes", "Grasses", "Forbs")
-
-fg_cols <- c(
-  "Legumes" = "#E07B39",
-  "Grasses" = "#1BA098",
-  "Forbs"   = "#76B041"
-)
+fg_cols <- c("Legumes" = "#E07B39", "Grasses" = "#1BA098", "Forbs"   = "#76B041")
 
 rel_summary_plot <- rel_summary %>%
   mutate(
     fd_combo = paste(flood_lab, "/", drought_lab),
-    fd_combo = factor(
-      fd_combo,
-      levels = c("no flooding / no drought",
-                 "flooding / no drought",
-                 "no flooding / drought",
-                 "flooding / drought")
-    ),
+    fd_combo = factor(fd_combo, levels = c("no flooding / no drought",
+                                           "flooding / no drought",
+                                           "no flooding / drought",
+                                           "flooding / drought")),
     plant_group = factor(plant_group, levels = stack_levels)
   ) %>%
   group_by(poll_lab, fd_combo) %>%
@@ -980,57 +715,22 @@ rel_summary_plot <- rel_summary %>%
   ) %>%
   ungroup()
 
-## Daten für Labels trennen
-labels_inside <- rel_summary_plot %>%
-  filter(plant_group != "Forbs")
+labels_inside <- rel_summary_plot %>% filter(plant_group != "Forbs")
+labels_forbs  <- rel_summary_plot %>% filter(plant_group == "Forbs", mean_share > 0) %>%
+  mutate(y_label = ymax + 3)
 
-labels_forbs <- rel_summary_plot %>%
-  filter(plant_group == "Forbs", mean_share > 0) %>%     # keine 0%-Labels
-  mutate(y_label = ymax + 3)                             # etwas über dem Balken
-
-p_rel_simple <- ggplot(rel_summary_plot,
-                       aes(x = fd_combo,
-                           y = mean_share,
-                           fill = plant_group)) +
+p_rel_simple <- ggplot(rel_summary_plot, aes(x = fd_combo, y = mean_share, fill = plant_group)) +
   geom_col(colour = "white") +
-  
-  ## Legumes + Grasses: Label in der Mitte des Segments
-  geom_text(
-    data = labels_inside,
-    aes(y = ymid,
-        label = sprintf("%.0f%%", mean_share)),
-    inherit.aes = TRUE,
-    size = 3,
-    colour = "black"
-  ) +
-  
-  ## Forbs: Label über dem Balken
-  geom_text(
-    data = labels_forbs,
-    aes(y = y_label,
-        label = sprintf("%.0f%%", mean_share)),
-    inherit.aes = TRUE,
-    size = 3,
-    colour = "black"
-  ) +
-  
+  geom_text(data = labels_inside, aes(y = ymid, label = sprintf("%.0f%%", mean_share)),
+            inherit.aes = TRUE, size = 3, colour = "black") +
+  geom_text(data = labels_forbs, aes(y = y_label, label = sprintf("%.0f%%", mean_share)),
+            inherit.aes = TRUE, size = 3, colour = "black") +
   facet_wrap(~ poll_lab, nrow = 1) +
-  scale_fill_manual(
-    values = fg_cols,
-    breaks = legend_order,
-    name   = "Functional group"
-  ) +
-  scale_y_continuous(
-    labels = scales::percent_format(scale = 1),
-    breaks = seq(0, 100, 25),
-    limits = c(0, 113),                      # etwas Luft für Forbs-Labels oben
-    expand = expansion(mult = c(0, 0.02))
-  ) +
-  labs(
-    x = "Flooding / drought treatment",
-    y = "Relative biomass (%)",
-    title = "Relative biomass share of functional groups\nacross flooding, drought and pollution treatments"
-  ) +
+  scale_fill_manual(values = fg_cols, breaks = legend_order, name = "Functional group") +
+  scale_y_continuous(labels = scales::percent_format(scale = 1),
+                     limits = c(0, 113), expand = expansion(mult = c(0, 0.02))) +
+  labs(x = "Flooding / drought treatment", y = "Relative biomass (%)",
+       title = "Relative biomass share of functional groups") +
   coord_cartesian(clip = "off") +
   theme_minimal(base_size = 12) +
   theme(
@@ -1041,15 +741,4 @@ p_rel_simple <- ggplot(rel_summary_plot,
     plot.title         = element_text(face = "bold", hjust = 0.5)
   )
 
-p_rel_simple
-
-# Global Means & SE (across ALL treatments)
-grand_means <- rel_by_treat %>%
-  group_by(plant_group) %>%
-  summarise(
-    mean = mean(share_pct, na.rm=TRUE),
-    se   = sd(share_pct, na.rm=TRUE) / sqrt(n()),
-    min  = min(share_pct, na.rm=TRUE),
-    max  = max(share_pct, na.rm=TRUE)
-  )
-print(grand_means)
+save_plot(p_rel_simple, "relative_biomass_stacked")
